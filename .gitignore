@@ -1,0 +1,14 @@
+/node_modules/
+/dist/
+/.angular/
+/coverage/
+/out-tsc/
+*.log
+*.tgz
+/test-results/
+/playwright-report/
+/ui-review/
+/docs/api-manifest.json
+/docs/llms-full.txt
+/docs/guide-index.json
+.env*

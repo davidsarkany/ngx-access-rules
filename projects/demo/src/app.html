@@ -1,0 +1,152 @@
+<svg class="icons" aria-hidden="true">
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11c0 5 4 9 8.5 11 4.5-2 8.5-6 8.5-11V5.5Z"/><path d="m8 12 2.5 2.5 5.5-6"/></symbol>
+  <symbol id="undo" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></symbol>
+  <symbol id="eye" viewBox="0 0 24 24"><path d="M1 12Q12-4 23 12 12 28 1 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="pen" viewBox="0 0 24 24"><path d="M4 15 16 3a3 3 0 0 1 5 5L9 20l-7 2Z M14 5l5 5"/></symbol>
+  <symbol id="bin" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 6"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+</svg>
+
+<header (keydown.escape)="menuOpen() && menu.focus(); menuOpen.set(false)">
+  <div class="wrap mast">
+    <a class="brand" routerLink="/" (click)="menuOpen.set(false)"><svg aria-hidden="true"><use href="#shield"/></svg>ngx-access-rules</a>
+    <button #menu class="menu" aria-controls="primary" [attr.aria-expanded]="menuOpen()" (click)="menuOpen.set(!menuOpen())">{{ menuOpen() ? 'Close' : 'Menu' }}</button>
+    <nav id="primary" aria-label="Main" [class.open]="menuOpen()">
+      <a routerLink="/" (click)="menuOpen.set(false)" [attr.aria-current]="!doc() ? 'page' : null">Playground</a>
+      @for (link of links; track link.slug) {
+        <a [routerLink]="['/docs', link.slug]" (click)="menuOpen.set(false)" [attr.aria-current]="doc() === link.slug ? 'page' : null">{{ link.label }}</a>
+      }
+    </nav>
+    <button class="theme" (click)="dark.set(!dark())">{{ dark() ? 'Light' : 'Dark' }} mode</button>
+  </div>
+</header>
+
+<main class="wrap">
+  @if (doc()) {
+    <app-guides [slug]="doc()" />
+  } @else {
+  <div class="intro row">
+    <div>
+      <h1>Permission playground</h1>
+      <p>Change a user’s access to see which conditions allow or deny a file action.</p>
+    </div>
+    <div class="row">
+      <button (click)="reset()"><svg aria-hidden="true"><use href="#undo"/></svg>Reset</button>
+      <button class="outline" (click)="share()"><svg aria-hidden="true"><use href="#copy"/></svg>{{ shared() ? 'Copied link' : 'Share' }}</button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <section>
+      <h2>User access</h2>
+      <h3>Role</h3>
+      <div class="segment" role="group" aria-label="Role">
+        @for (item of roles; track item.name) {
+          <button [attr.aria-pressed]="role() === item" (click)="selectRole(item.name)">{{ item.label }}</button>
+        }
+      </div>
+      <h3>Role grants</h3>
+      <div class="chips">
+        @for (key of role().grants; track key) {
+          <code><svg><use href="#check"/></svg>{{ key }}</code>
+        }
+      </div>
+      <hr>
+      <h3>Direct permissions</h3>
+      @for (item of actions; track item.key) {
+        <button class="switch row" role="switch" [attr.aria-checked]="direct().includes(item.key)" (click)="toggle(item.key)">
+          <span><svg><use [attr.href]="'#' + item.icon"/></svg>{{ item.label }}</span>
+          <i></i>
+        </button>
+      }
+      <hr>
+      <button class="switch row block" role="switch" [attr.aria-checked]="direct().includes('blocked')" (click)="toggle('blocked')">
+        <span>Block user</span><i></i>
+      </button>
+      <p class="note">Blocking overrides every file action.</p>
+    </section>
+
+    <section>
+      <h2>Rule check</h2>
+      <h3>Action</h3>
+      <div class="segment" role="group" aria-label="Action">
+        @for (item of actions; track item.key) {
+          <button [attr.aria-pressed]="selected() === item" (click)="selectAction(item)">
+            <svg><use [attr.href]="'#' + item.icon"/></svg>{{ item.label }}
+          </button>
+        }
+      </div>
+      <div class="editor">
+        <div class="row"><span>TypeScript</span>
+          <button class="plain" (click)="copy()">
+            <svg><use [attr.href]="copied() ? '#check' : '#copy'"/></svg>
+            {{ copied() ? 'Copied' : 'Copy' }}
+          </button>
+        </div>
+        <div class="source" tabindex="0">
+          @for (line of code(); track $index) {
+            <div><b>{{ $index + 1 }}</b>@for (part of line; track $index) {<span [class.keyword]="$odd" [class.literal]="part.startsWith(&quot;'&quot;)">{{ part }}</span>}</div>
+          }
+        </div>
+      </div>
+      @if (copyFailed()) { <p>Clipboard unavailable. Select the code to copy it.</p> }
+      <div aria-live="polite">
+        <div class="result" *ngxCan="rule(); else denied">
+          <svg><use href="#check"/></svg>
+          <div><strong>Allowed</strong>
+            <p>{{ role().grants.includes(selected().key) ? 'Role grant' : 'Direct permission' }}: <code>{{ selected().key }}</code></p>
+          </div>
+        </div>
+        <ng-template #denied>
+          <div class="result denied">
+            <svg><use href="#close"/></svg>
+            <div><strong>Access denied</strong>
+              <p>{{ direct().includes('blocked') ? 'The user is blocked.' : 'Missing permission: ' + selected().key }}</p>
+            </div>
+          </div>
+        </ng-template>
+      </div>
+      <a class="try" [routerLink]="['/protected', selected().key]">Test protected route <svg><use href="#arrow"/></svg></a>
+      <div class="navigation" aria-live="polite"><router-outlet /></div>
+    </section>
+    <section class="tree">
+      <h2>Decision tree</h2>
+      <div aria-live="polite" class="trace">
+        <div class="row verdict" [attr.data-state]="outcome().status">
+          <strong>{{ custom() ? 'Custom rule' : selected().key }}</strong>
+          <span>{{ outcome().status }}</span>
+        </div>
+        @for (node of trace(); track $index) {
+          <div class="branch row" [class.last]="node.last" [attr.data-state]="node.status" [style.--depth]="node.depth">
+            <code>{{ node.label }}</code><span>{{ node.status }}</span>
+          </div>
+        }
+        @if (outcome().status === 'error') {
+          <p>Invalid rule. Check the JSON and rule operators, or clear the field.</p>
+        }
+      </div>
+      <label>Custom rule (JSON)
+        <textarea rows="4" spellcheck="false" [value]="custom()" [placeholder]="example()"
+          [attr.aria-invalid]="outcome().status === 'error'" aria-describedby="hint"
+          (input)="custom.set($any($event.target).value); shared.set(false)"></textarea>
+      </label>
+      <p id="hint" class="note">Only the tree uses this rule. Clear it to follow the selected action.</p>
+    </section>
+  </div>
+  <section class="async row">
+    <div><h2>Async validation</h2>
+      <p>Run a delayed check or simulate a network failure.</p></div>
+    <output>Validation: {{ asyncState() }}</output>
+    <div class="row">
+      <button class="outline" [disabled]="asyncState() === 'loading'" (click)="simulate(false)">Validate</button>
+      <button class="outline" [disabled]="asyncState() === 'loading'" (click)="simulate(true)">Fail request</button>
+    </div>
+  </section>
+  }
+</main>
+<footer class="wrap row">Angular 22 · Signals · MIT
+  <a routerLink="/docs/GETTING_STARTED">Install and configure ngx-access-rules</a>
+</footer>

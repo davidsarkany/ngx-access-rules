@@ -1,0 +1,26 @@
+{
+  "name": "ngx-access-rules",
+  "version": "0.1.0-beta.1",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/davidsarkany/ngx-access-rules.git", "directory": "projects/ngx-access-rules" },
+  "homepage": "https://davidsarkany.github.io/ngx-access-rules/",
+  "bugs": { "url": "https://github.com/davidsarkany/ngx-access-rules/issues" },
+  "keywords": ["angular", "permissions", "signals", "rbac", "abac", "authorization", "router", "guards"],
+  "schematics": "./schematics/collection.json",
+  "bin": { "ngx-access-rules-migrate": "./schematics/cli.cjs" },
+  "type": "module",
+  "exports": {
+    ".": "./src/public-api.ts",
+    "./router": "./router/public-api.ts",
+    "./testing": "./testing/public-api.ts"
+  },
+  "description": "Signal-based Angular permissions, roles, view directives and router guards",
+  "peerDependencies": {
+    "@angular/core": "^22.0.0",
+    "@angular/router": "^22.0.0",
+    "rxjs": "^7.8.0"
+  },
+  "peerDependenciesMeta": { "@angular/router": { "optional": true } },
+  "dependencies": { "tslib": "^2.8.1" },
+  "sideEffects": false
+}

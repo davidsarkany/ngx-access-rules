@@ -1,0 +1,9 @@
+{
+  "schematics": {
+    "migrate": {
+      "description": "Migrate unambiguous ngx-permissions usages and report the rest.",
+      "factory": "./index.cjs#migrate",
+      "schema": "./schema.json"
+    }
+  }
+}

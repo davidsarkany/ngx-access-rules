@@ -1,0 +1,15 @@
+# ngx-access-rules
+
+> Independent Angular 22 library. Use one explicit rule for a service decision, standalone directive and functional guard.
+
+## Start here
+
+- [API](./API.md): current contract and imports.
+- [Getting started](./GETTING_STARTED.md): standalone setup.
+- [Migration](./MIGRATION.md): step-by-step conversion from AlexKhymenko/ngx-permissions.
+- [AI guide](./AI_GUIDE.md): agent instructions and validation steps.
+- [Recipes](./RECIPES.md): integration examples.
+- [Manifest](https://davidsarkany.github.io/ngx-access-rules/api-manifest.json): generated entry points, members and operators.
+- [Full documentation](https://davidsarkany.github.io/ngx-access-rules/llms-full.txt): combined Markdown.
+
+Use `ngx-access-rules`, `ngx-access-rules/router` and `ngx-access-rules/testing`. Never import private internals. Check `decision.status === 'allowed'`. A string denotes a permission; `{ role: 'ADMIN' }` denotes a role. Inventory is not authorization.

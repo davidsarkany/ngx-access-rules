@@ -1,0 +1,42 @@
+{
+  "name": "ngx-access-rules-workspace",
+  "private": true,
+  "scripts": {
+    "ng": "ng",
+    "start": "npm run docs && ng serve demo",
+    "docs": "node tools/docs.mjs",
+    "check:links": "node tools/links.mjs",
+    "build": "npm run build:lib && npm run build:demo",
+    "build:lib": "npm run docs && ng build ngx-access-rules && node tools/bundle.mjs",
+    "build:demo": "npm run docs && ng build demo",
+    "test": "ng test ngx-access-rules --watch=false && node --test tools/migrate.test.cjs",
+    "test:consumer": "node tools/consumer.mjs",
+    "test:e2e": "tsc -p e2e && playwright test",
+    "benchmark": "node tools/benchmark.mjs",
+    "verify:core": "npm run check:links && npm run build && npm test && npm run test:consumer",
+    "verify": "npm run verify:core && npm run test:e2e"
+  },
+  "dependencies": {
+    "@angular/common": "22.3.3",
+    "@angular/compiler": "22.3.3",
+    "@angular/core": "22.3.3",
+    "@angular/platform-browser": "22.3.3",
+    "@angular/router": "22.3.3",
+    "rxjs": "~7.8.2",
+    "tslib": "^2.8.1"
+  },
+  "devDependencies": {
+    "@angular-devkit/schematics": "^22.3.1",
+    "@angular/build": "22.3.1",
+    "@angular/cli": "22.3.1",
+    "@angular/compiler-cli": "22.3.3",
+    "@angular/platform-server": "^22.3.3",
+    "@playwright/test": "^1.66.0",
+    "@stackblitz/sdk": "^1.11.1",
+    "@types/node": "^24.19.5",
+    "jsdom": "^29.0.0",
+    "marked": "^18.4.1",
+    "typescript": "~6.0.3",
+    "vitest": "^4.1.0"
+  }
+}
