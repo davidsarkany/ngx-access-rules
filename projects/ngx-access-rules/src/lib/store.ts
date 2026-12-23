@@ -110,6 +110,9 @@ export class Session {
 
   get lifetime() { return this.generation.signal; }
 
+  /** The current load failure, available synchronously while `status()` is `error`. */
+  get failure(): AccessError | undefined { return this.error; }
+
   register(slice: Grants | Roles, destroy: DestroyRef): void {
     if (slice instanceof Grants) {
       this.localGrants.add(slice);

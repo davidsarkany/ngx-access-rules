@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { HostTree } = require('@angular-devkit/schematics');
+const { virtualFs } = require('@angular-devkit/core');
 const { migrate } = require('../projects/ngx-access-rules/schematics/index.cjs');
 
 function transform(input, path = '/src/app.ts') {
@@ -44,4 +45,18 @@ test('places root and testing environment providers outside imports', () => {
   const test = transform(`import { NgxPermissionsRestrictStubModule } from 'ngx-permissions';
     TestBed.configureTestingModule({imports: [NgxPermissionsRestrictStubModule]});`);
   assert.match(test.content, /providers: \[providePermissionsTesting\(\{ mode: 'deny-all' \}\)\]/);
+});
+test('migrates nested sources without listing dependencies or build output', () => {
+  const listed = [];
+  class Host extends virtualFs.SimpleMemoryHost {
+    _list(path) { listed.push(path); return super._list(path); }
+  }
+  const host = new Host();
+  const legacy = `<i *ngxPermissionsOnly="'read'"></i>`;
+  const files = ['/a.html', '/src/app/b.html', '/node_modules/lib/c.html', '/dist/d.html', '/.angular/e.html'];
+  for (const path of files) host.write(path, virtualFs.stringToFileBuffer(legacy)).subscribe();
+  const tree = new HostTree(host);
+  migrate({ permissions: 'read' })(tree, { logger: { info: () => {} } });
+  assert.deepEqual(files.filter(path => tree.readText(path) !== legacy), ['/a.html', '/src/app/b.html']);
+  assert.deepEqual(listed.filter(path => /node_modules|dist|angular/.test(path)), []);
 });

@@ -72,6 +72,10 @@ export type GrantSource =
   | { readonly type: 'direct'; readonly grant: PermissionName; readonly conditional: boolean }
   | { readonly type: 'role'; readonly grant: PermissionName; readonly name: RoleName };
 export type DecisionState = { readonly status: 'loading' } | Decision;
+/** Context of `else` and `error` templates, read with `<ng-template #denied let-failure>`. */
+export interface FailureContext<D extends Denial | AccessError> {
+  readonly $implicit: D;
+}
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 export type ViewHandler = (context: {

@@ -142,25 +142,27 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1.35rem 0 .6rem; }
 [data-state=allowed] span { color: var(--accent); }
 [data-state=denied] span, [data-state=error] span, .trace p { color: var(--negative); }
 .verdict { border-bottom: 1px solid var(--line); margin-bottom: .35rem; }
-.branch { position: relative; padding-left: 1.45rem; margin-left: min(calc(var(--depth) * 1.15rem), 45%); }
+.branch, .branch i { --indent: min(calc(var(--depth) * 1.15rem), 45%); }
+.branch { position: relative; padding-left: calc(var(--indent) + 1.45rem); }
 .branch::before {
   content: "";
   position: absolute;
-  left: .25rem;
+  left: calc(var(--indent) + .25rem);
   top: 0;
   width: .75rem;
   height: 50%;
   border: solid var(--edge);
   border-width: 0 0 1px 1px;
 }
-.branch:not(.last)::after {
+.branch:not(.last)::after, .branch i {
   content: "";
   position: absolute;
-  left: .25rem;
+  left: calc(var(--indent) + .25rem);
   top: 50%;
-  height: 50%;
+  bottom: 0;
   border-left: 1px solid var(--edge);
 }
+.branch i { top: 0; }
 textarea, input {
   display: block;
   padding: .65rem;

@@ -1,15 +1,19 @@
-import { Component, inject, signal } from '@angular/core';
+import {
+  Component, createEnvironmentInjector, EnvironmentInjector, inject, runInInjectionContext, signal,
+} from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, RedirectCommand, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { Subject } from 'rxjs';
+import { firstValueFrom, Subject, type Observable } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   NgxCanDirective, NgxDisableUnlessDirective, NgxReadonlyUnlessDirective,
-  PermissionsService, PermissionViewService, providePermissions, providePermissionScope, type AccessSnapshot, type Rule,
+  PermissionsService, PermissionViewService, providePermissions, providePermissionScope,
+  type AccessSnapshot, type PermissionsConfig, type Rule,
 } from 'ngx-access-rules';
-import { canActivateChildWith, canActivateWith, canMatchWith } from 'ngx-access-rules/router';
+import { canActivateChildWith, canActivateWith, canMatchWith, type ActivationContext, type GuardRule } from 'ngx-access-rules/router';
 import { providePermissionsTesting } from 'ngx-access-rules/testing';
+import { backgroundRefresh } from '../../../docs/examples/background-refresh/refresh';
 
 const rule: Rule = { all: [{ none: ['blocked'] }, { any: [{ role: 'ADMIN' }, 'delete'] }] };
 
@@ -74,6 +78,290 @@ describe('Angular integration', () => {
     await fixture.whenStable();
     expect(fixture.nativeElement.querySelector('input')).toBe(input);
     expect(input.value).toBe('draft');
+  });
+
+  it('keeps drafts and enabled controls while a synchronous validator checks a new resource', async () => {
+    @Component({
+      imports: [NgxCanDirective, NgxDisableUnlessDirective],
+      template: `
+        <input class="view" *ngxCan="'edit'; resource: article()">
+        @if (allowed()) { <input class="signal"> }
+        <button [ngxDisableUnless]="'edit'" [ngxDisableUnlessResource]="article()"></button>
+      `,
+    })
+    class Editor {
+      readonly article = signal({ author: 1, title: 'a' });
+      readonly allowed = inject(PermissionsService).can('edit', { resource: this.article });
+    }
+    const service = TestBed.configureTestingModule({ providers: [providePermissions()] }).inject(PermissionsService);
+    service.grant('edit', ({ resource }) => (resource as { author: number }).author === 1);
+    const fixture = TestBed.createComponent(Editor);
+    await fixture.whenStable();
+    const query = () => [...fixture.nativeElement.querySelectorAll('input')];
+    const before = query();
+    expect(before).toHaveLength(2);
+    const changes: MutationRecord[] = [];
+    const observer = new MutationObserver(records => changes.push(...records));
+    observer.observe(fixture.nativeElement, { subtree: true, childList: true, attributes: true });
+    fixture.componentInstance.article.set({ author: 1, title: 'ab' });
+    await fixture.whenStable();
+    service.grant('unrelated');
+    await fixture.whenStable();
+    expect(query()).toEqual(before);
+    expect(changes).toHaveLength(0);
+    observer.disconnect();
+    fixture.componentInstance.article.set({ author: 2, title: 'ab' });
+    await fixture.whenStable();
+    expect(query()).toHaveLength(0);
+    expect(fixture.nativeElement.querySelector('button').disabled).toBe(true);
+  });
+
+  it('exposes the current failure to a reused else template and the cause to the error template', async () => {
+    @Component({
+      imports: [NgxCanDirective],
+      template: `
+        <i *ngxCan="rule(); else denied; error failed"></i>
+        <ng-template #denied let-failure><input>{{ failure.reason }}: {{ failure.rule }}</ng-template>
+        <ng-template #failed let-failure>{{ failure.reason }}: {{ failure.cause.message }}</ng-template>
+      `,
+    })
+    class Reasons { readonly rule = signal<Rule>({ all: [{ none: ['blocked'] }, 'edit'] }); }
+    const service = TestBed.configureTestingModule({ providers: [providePermissions()] }).inject(PermissionsService);
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fixture = TestBed.createComponent(Reasons);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent.trim()).toBe('missing: edit');
+    const input = fixture.nativeElement.querySelector('input');
+    service.grant('blocked');
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent.trim()).toBe('excluded: blocked');
+    expect(fixture.nativeElement.querySelector('input')).toBe(input);
+    expect(report).not.toHaveBeenCalled();
+    service.setPermissions(['edit'], () => { throw new Error('offline'); });
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent.trim()).toBe('validation: offline');
+    // Views hide failures, so development builds report the cause.
+    expect(report).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledWith(expect.stringContaining('ngxCan'), new Error('offline'));
+    report.mockRestore();
+  });
+
+  it('rechecks a guard when a grant, reload or logout supersedes it', async () => {
+    const answers: Subject<boolean>[] = [];
+    const loads: Subject<AccessSnapshot>[] = [];
+    const next = <T>(list: Subject<T>[]) => { list.push(new Subject<T>()); return list.at(-1)!; };
+    const targets = { redirectTo: (failure: { status: string }) => failure.status === 'error' ? '/unavailable' : '/denied' };
+    TestBed.configureTestingModule({ providers: [
+      providePermissions({
+        loader: () => next(loads),
+        roles: { OWNER: { kind: 'derived', when: () => next(answers) } },
+      }),
+      provideRouter([
+        { path: 'edit', component: View, canActivate: [canActivateWith({ all: ['edit', { role: 'OWNER' }] }, targets)] },
+        { path: 'denied', component: Fallback },
+        { path: 'unavailable', component: Fallback },
+        { path: '', component: Fallback },
+      ]),
+    ] });
+    const service = TestBed.inject(PermissionsService);
+    const router = TestBed.inject(Router);
+    const navigation = router.navigateByUrl('/edit');
+    await vi.waitFor(() => expect(loads).toHaveLength(1));
+    const reload = service.reload();
+    await vi.waitFor(() => expect(loads).toHaveLength(2));
+    loads[1].next({ permissions: ['edit'], roles: [] });
+    await reload;
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    service.grant('unrelated');
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[0].next(false);
+    answers[1].next(true);
+    expect(await navigation).toBe(true);
+    expect(router.url).toBe('/edit');
+
+    await router.navigateByUrl('/');
+    const interrupted = router.navigateByUrl('/edit');
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    service.reset();
+    await interrupted;
+    expect(router.url).toBe('/denied');
+  });
+
+  describe('guard freshness', () => {
+    function navigate(rule: GuardRule<ActivationContext>, config?: PermissionsConfig) {
+      TestBed.configureTestingModule({ providers: [
+        providePermissions(config),
+        provideRouter([
+          { path: 'edit', component: View, canActivate: [canActivateWith(rule, {
+            redirectTo: failure => failure.status === 'error' ? '/unavailable' : '/denied',
+          })] },
+          { path: 'denied', component: Fallback },
+          { path: 'unavailable', component: Fallback },
+        ]),
+      ] });
+      const router = TestBed.inject(Router);
+      return { service: TestBed.inject(PermissionsService), open: async () => (await router.navigateByUrl('/edit'), router.url) };
+    }
+    // Administrators need one permission, everybody else needs two.
+    const byRole = (): Rule => inject(PermissionsService).access().roles.includes('ADMIN')
+      ? 'edit' : { all: ['edit', 'reviewed'] };
+
+    it('rejects an allowed result when logout precedes its delivery', async () => {
+      for (const validate of [() => true, undefined]) {
+        TestBed.resetTestingModule();
+        let logout = true;
+        const { service, open } = navigate(() => {
+          if (logout) queueMicrotask(() => service.reset());
+          logout = false;
+          return 'edit';
+        });
+        service.grant('edit', validate);
+        expect(await open()).toBe('/denied');
+      }
+    });
+
+    it('never accepts a stale result after the last recheck', async () => {
+      const { service, open } = navigate(() => {
+        queueMicrotask(() => service.grant('unrelated'));
+        return 'edit';
+      });
+      service.grant('edit');
+      expect(await open()).toBe('/unavailable');
+    });
+
+    it('chooses the rule for the new account when a reload interrupts or precedes the check', async () => {
+      for (const interrupt of [true, false]) {
+        TestBed.resetTestingModule();
+        const response = new Subject<AccessSnapshot>();
+        const validation = new Subject<boolean>();
+        const { service, open } = navigate(byRole, { loader: () => response });
+        service.setAccess({ permissions: ['edit'], roles: ['ADMIN'] });
+        if (interrupt) service.grant('edit', () => validation);
+        const reload = interrupt ? undefined : service.reload();
+        const navigation = open();
+        if (interrupt) await vi.waitFor(() => expect(validation.observed).toBe(true));
+        const pending = reload ?? service.reload();
+        await vi.waitFor(() => expect(response.observed).toBe(true));
+        response.next({ permissions: ['edit'], roles: [] });
+        await pending;
+        expect(await navigation).toBe('/denied');
+      }
+    });
+
+    it('checks again when a login replaces a failed load, but reports a current failure at once', async () => {
+      const loader = vi.fn(async (): Promise<AccessSnapshot> => { throw new Error('offline'); });
+      const { service, open } = navigate('edit', { loader });
+      expect(await open()).toBe('/unavailable');
+      expect(service.status()).toBe('error');
+      expect(loader).toHaveBeenCalledOnce();
+      await TestBed.inject(Router).navigateByUrl('/denied');
+      const guard = runInInjectionContext(TestBed.inject(EnvironmentInjector),
+        () => canActivateWith('edit')(null!, null!)) as Observable<unknown>;
+      const answer = firstValueFrom(guard);
+      service.setAccess({ permissions: ['edit'], roles: [] });
+      expect(await answer).toBe(true);
+    });
+
+    it('does not run factories while another reload is pending', async () => {
+      const responses: Subject<AccessSnapshot>[] = [];
+      const seen: string[] = [];
+      const { service, open } = navigate(() => {
+        seen.push(inject(PermissionsService).status());
+        return byRole();
+      }, { loader: () => (responses.push(new Subject()), responses.at(-1)!) });
+      const second = service.reload().then(() => service.reload());
+      const navigation = open();
+      await vi.waitFor(() => expect(responses).toHaveLength(1));
+      responses[0].next({ permissions: ['edit'], roles: ['ADMIN'] });
+      await vi.waitFor(() => expect(responses).toHaveLength(2));
+      responses[1].next({ permissions: ['edit'], roles: [] });
+      await second;
+      expect(await navigation).toBe('/denied');
+      expect(new Set(seen)).toEqual(new Set(['ready']));
+    });
+
+    it('treats a destroyed scope as a final cancellation without calling user code', async () => {
+      TestBed.configureTestingModule({ providers: [providePermissions(), provideRouter([])] });
+      for (const pending of [false, true]) {
+        const scope = createEnvironmentInjector(
+          [providePermissionScope({ permissions: 'isolated' })], TestBed.inject(EnvironmentInjector));
+        const validation = new Subject<boolean>();
+        const factory = vi.fn((): Rule => 'edit');
+        const redirectTo = vi.fn(() => '/denied');
+        scope.get(PermissionsService).grant('edit', pending ? () => validation : undefined);
+        const guard = runInInjectionContext(scope,
+          () => canActivateWith(factory, { redirectTo })(null!, null!)) as Observable<unknown>;
+        const answer = firstValueFrom(guard);
+        if (pending) await vi.waitFor(() => expect(validation.observed).toBe(true));
+        scope.destroy();
+        expect(await answer).toBe(false);
+        expect(factory).toHaveBeenCalledOnce();
+        expect(redirectTo).not.toHaveBeenCalled();
+      }
+    });
+
+    it('runs factories and validators once, after the first load', async () => {
+      const loader = vi.fn(async () => ({ permissions: ['edit'], roles: ['ADMIN'] }));
+      const validate = vi.fn(async () => true);
+      const factory = vi.fn((): Rule => ({ all: [byRole(), { role: 'ACTIVE' }] }));
+      const { open } = navigate(factory, { loader, roles: { ACTIVE: { kind: 'derived', when: validate } } });
+      expect(await open()).toBe('/edit');
+      for (const callback of [loader, factory, validate]) expect(callback).toHaveBeenCalledOnce();
+    });
+
+    it('checks an exclusion-only rule against the empty session after logout', async () => {
+      const validation = new Subject<boolean>();
+      const { service, open } = navigate({ none: ['blocked'] });
+      service.grant('blocked', () => validation);
+      const navigation = open();
+      await vi.waitFor(() => expect(validation.observed).toBe(true));
+      service.reset();
+      expect(await navigation).toBe('/edit');
+    });
+  });
+
+  it('reports a failed shared load once for all affected views', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    TestBed.configureTestingModule({ providers: [providePermissions({ loader: () => { throw new Error('offline'); } })] });
+    const fixture = TestBed.createComponent(View);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent.trim()).toBe('error');
+    expect(report).toHaveBeenCalledOnce();
+    report.mockRestore();
+  });
+
+  it('commits only the latest background refresh from the documented example', async () => {
+    const service = TestBed.configureTestingModule({ providers: [providePermissions()] }).inject(PermissionsService);
+    const responses: ((snapshot: AccessSnapshot) => void)[] = [];
+    const session = backgroundRefresh(service, () => new Promise(resolve => responses.push(resolve)));
+    const first = session.refresh();
+    const second = session.refresh();
+    responses[1]({ permissions: [], roles: ['CURRENT'] });
+    await second;
+    responses[0]({ permissions: ['revoked'], roles: [] });
+    await first;
+    expect(service.access()).toEqual({ permissions: [], roles: ['CURRENT'] });
+    const late = session.refresh();
+    session.cancel();
+    service.reset();
+    responses[2]({ permissions: ['revoked'], roles: [] });
+    await late;
+    expect(service.access()).toEqual({ permissions: [], roles: [] });
+  });
+
+  it('stops rechecking a guard whose validator always changes access', async () => {
+    const service = TestBed.configureTestingModule({ providers: [
+      providePermissions(),
+      provideRouter([
+        { path: 'edit', component: View, canActivate: [canActivateWith('edit', { redirectTo: '/unavailable' })] },
+        { path: 'unavailable', component: Fallback },
+      ]),
+    ] }).inject(PermissionsService);
+    const validate = vi.fn(async () => { service.grant('visited'); return true; });
+    service.grant('edit', validate);
+    await TestBed.inject(Router).navigateByUrl('/edit');
+    expect(TestBed.inject(Router).url).toBe('/unavailable');
+    expect(validate.mock.calls.length).toBeLessThan(20);
   });
 
   it('composes native readOnly and attr.disabled bindings with permission restrictions', async () => {
@@ -168,6 +456,9 @@ describe('Angular integration', () => {
     service.grant('print');
     await fixture.whenStable();
     expect(fixture.nativeElement.querySelector('input').value).toBe('unsaved draft');
+    service.setAccess({ permissions: ['edit'], roles: ['REFRESHED'] });
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('input').value).toBe('unsaved draft');
     service.revoke('edit');
     await fixture.whenStable();
     expect(fixture.nativeElement.querySelector('input')).toBeNull();
@@ -249,6 +540,12 @@ describe('Angular integration', () => {
     service.grant('unrelated');
     await fixture.whenStable();
     expect(fixture.componentInstance.allowed).toHaveBeenCalledOnce();
+    service.revoke('read');
+    await fixture.whenStable();
+    service.grant('other');
+    await fixture.whenStable();
+    // Unrelated grants neither restart nor clean up a custom strategy.
+    expect(cleanup).toHaveBeenCalledOnce();
   });
 
   it('keeps any/all semantics independent from redirects and supports injection in redirect callbacks', async () => {

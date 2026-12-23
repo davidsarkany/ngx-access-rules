@@ -1,6 +1,6 @@
 import { ApplicationRef, computed, createEnvironmentInjector, EnvironmentInjector, inject, InjectionToken, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { EMPTY, NEVER, Observable, of, Subject } from 'rxjs';
+import { BehaviorSubject, EMPTY, NEVER, Observable, of, Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   PermissionsService, providePermissions, providePermissionScope,
@@ -212,6 +212,82 @@ describe('permission decisions', () => {
     }
   });
 
+  it('settles synchronous validators in one flush and keeps tracking what they read', async () => {
+    const owner = signal(1);
+    const active = new BehaviorSubject(true);
+    const service = setup({ roles: { ACTIVE: { kind: 'derived', when: () => active } } });
+    service.grant('edit', ({ resource }) => resource === owner());
+    const resource = signal(1);
+    const state = TestBed.runInInjectionContext(
+      () => service.decision({ all: ['edit', { role: 'ACTIVE' }] }, { resource }));
+    expect(state().status).toBe('loading');
+    TestBed.tick();
+    expect(state().status).toBe('allowed');
+    resource.set(2);
+    expect(state().status).toBe('loading');
+    TestBed.tick();
+    expect(state()).toEqual({ status: 'denied', reason: 'missing', rule: 'edit' });
+    owner.set(2);
+    TestBed.tick();
+    expect(state().status).toBe('allowed');
+    active.next(false);
+    service.grant('unrelated');
+    TestBed.tick();
+    expect(state()).toEqual({ status: 'denied', reason: 'missing', rule: { role: 'ACTIVE' } });
+  });
+
+  it('returns to loading when a tracked Signal restarts an asynchronous validator', async () => {
+    const id = signal(1);
+    const answers: Subject<boolean>[] = [];
+    const service = setup();
+    service.grant('edit', () => {
+      id();
+      answers.push(new Subject());
+      return answers.at(-1)!;
+    });
+    const state = TestBed.runInInjectionContext(() => service.decision('edit'));
+    TestBed.tick();
+    answers[0].next(true);
+    await vi.waitFor(() => expect(state().status).toBe('allowed'));
+    id.set(2);
+    TestBed.tick();
+    expect(state().status).toBe('loading');
+    expect(answers).toHaveLength(2);
+    answers[1].next(false);
+    await vi.waitFor(() => expect(state().status).toBe('denied'));
+  });
+
+  it('awaits native promises when the global Promise is patched', async () => {
+    const service = setup();
+    service.grant('edit', async () => true);
+    vi.stubGlobal('Promise', class extends Promise<unknown> {});
+    try {
+      const state = TestBed.runInInjectionContext(() => service.decision('edit'));
+      TestBed.tick();
+      expect(state().status).toBe('loading');
+      await vi.waitFor(() => expect(state().status).toBe('allowed'));
+      expect((await service.check('edit')).status).toBe('allowed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the same decision object when an unrelated grant changes', () => {
+    const service = setup();
+    const state = TestBed.runInInjectionContext(() => service.decision({ all: [{ role: 'ADMIN' }, 'edit'] }));
+    const before = state();
+    service.grant('unrelated');
+    expect(state()).toBe(before);
+    service.assignRole('ADMIN');
+    expect(state()).toEqual({ status: 'denied', reason: 'missing', rule: 'edit' });
+  });
+
+  it('accepts timeouts beyond the platform timer limit', async () => {
+    const service = setup({ timeoutMs: 2 ** 31 });
+    service.grant('edit', () => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 10)));
+    expect((await service.check('edit')).status).toBe('allowed');
+  });
+
   it('times out a validator and unsubscribes', async () => {
     const service = setup({ timeoutMs: 10 });
     const cleanup = vi.fn();
@@ -248,6 +324,11 @@ describe('permission decisions', () => {
     } });
     expect(await service.check({ not: 'blocked' })).toMatchObject({ status: 'error', reason: 'load' });
     expect(service.status()).toBe('error');
+    // A view created after the failure starts with the error, not a loading state.
+    expect(TestBed.runInInjectionContext(() => service.decision('read'))()).toMatchObject({ reason: 'load' });
+    const rejection = await service.reload().catch(error => error);
+    expect(rejection).toBeInstanceOf(Error);
+    expect(rejection).toMatchObject({ status: 'error', reason: 'load', cause: new Error('offline') });
     fail = false;
     await service.reload();
     expect((await service.check('read')).status).toBe('allowed');

@@ -100,11 +100,11 @@
             <p>{{ role().grants.includes(selected().key) ? 'Role grant' : 'Direct permission' }}: <code>{{ selected().key }}</code></p>
           </div>
         </div>
-        <ng-template #denied>
+        <ng-template #denied let-failure>
           <div class="result denied">
             <svg><use href="#close"/></svg>
             <div><strong>Access denied</strong>
-              <p>{{ direct().includes('blocked') ? 'The user is blocked.' : 'Missing permission: ' + selected().key }}</p>
+              <p>{{ failure.reason === 'excluded' ? 'The user is blocked.' : 'Missing permission: ' + selected().key }}</p>
             </div>
           </div>
         </ng-template>
@@ -121,6 +121,7 @@
         </div>
         @for (node of trace(); track $index) {
           <div class="branch row" [class.last]="node.last" [attr.data-state]="node.status" [style.--depth]="node.depth">
+            @for (rail of node.rails; track rail) { <i [style.--depth]="rail"></i> }
             <code>{{ node.label }}</code><span>{{ node.status }}</span>
           </div>
         }

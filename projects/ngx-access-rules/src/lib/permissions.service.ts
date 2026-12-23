@@ -2,12 +2,12 @@ import {
   computed, DestroyRef, effect, EffectRef, inject, Injectable, Injector, isSignal, PendingTasks,
   runInInjectionContext, signal, Signal, untracked,
 } from '@angular/core';
-import { evaluate, type Trace } from './evaluate';
-import { failure, resolveOnce, waitForLoad } from './async-value';
+import { evaluate, type Trace, type Validation } from './evaluate';
+import { failure, isPromise, resolveOnce, waitForLoad } from './async-value';
 import { candidates, copyRule, mergeDefinitions, nameOf, namesOf } from './rules';
 import { assignments, CONFIG, Grants, Roles, Session } from './store';
 import type {
-  AccessSnapshot, Decision, DecisionState, PermissionName, RoleDefinitions, RoleName, Rule, Validator,
+  AccessError, AccessSnapshot, Decision, DecisionState, PermissionName, RoleDefinitions, RoleName, Rule, Validator,
   CheckOptions, Explanation, GrantSource, ReactiveOptions, Resource,
 } from './types';
 
@@ -15,10 +15,18 @@ function list(names: string | readonly string[]): string[] {
   return typeof names === 'string' ? [nameOf(names)] : namesOf(names);
 }
 
-type Watch = (validate: () => Promise<boolean>) => Promise<boolean>;
-type Run<T extends DecisionState = DecisionState> = (abort?: AbortSignal, watch?: Watch) => Promise<T>;
+type Outcome<T> = T | Promise<T>;
+type Watch = (validate: () => Outcome<boolean>) => Promise<boolean>;
+type Run<T extends DecisionState = DecisionState> = (abort?: AbortSignal, watch?: Watch) => Outcome<T>;
 const cancelled = { status: 'error', reason: 'cancelled' } as const;
 const loading = { status: 'loading' } as const;
+
+/** Equal decisions leave dependent views and custom strategies untouched. */
+function sameDecision(a: DecisionState, b: DecisionState): boolean {
+  if (a.status === 'denied') return b.status === 'denied' && a.reason === b.reason && a.rule === b.rule;
+  if (a.status === 'error') return b.status === 'error' && a.reason === b.reason && a.cause === b.cause;
+  return a.status === b.status;
+}
 
 @Injectable()
 export class PermissionsService {
@@ -114,9 +122,10 @@ export class PermissionsService {
     this.session.commit(this.grants, this.roles, { permissions: [], roles: [] }, 'reset');
   }
 
+  /** Rejects with an `Error` that carries the `AccessError` fields. */
   async reload(): Promise<void> {
     const error = await this.session.load();
-    if (error) throw error;
+    if (error) throw Object.assign(new Error(`Permissions reload failed: ${error.reason}`), error);
   }
 
   check(rule: Rule, options?: CheckOptions): Promise<Decision> {
@@ -129,6 +138,22 @@ export class PermissionsService {
     return { ...result, children: trace.children };
   }
 
+  // The ɵ members are internal and serve the router entry point.
+  get ɵdestroyed(): boolean { return this.lifetime.signal.aborted; }
+
+  /** Captures the session and its access. Every change of grants, roles or definitions replaces the snapshot. */
+  ɵcapture(): () => boolean {
+    const generation = this.session.lifetime;
+    const access = this.access();
+    return () => !generation.aborted && this.access() === access;
+  }
+
+  /** Starts or joins the load a check has to wait for. */
+  ɵload(abort?: AbortSignal): Promise<AccessError | undefined> | undefined {
+    const pending = this.session.ensure();
+    return pending && waitForLoad(pending, abort ? AbortSignal.any([abort, this.lifetime.signal]) : this.lifetime.signal);
+  }
+
   private async runCheck(rule: Rule, options?: CheckOptions, trace?: Trace): Promise<Decision> {
     const abort = options?.signal;
     const resource = options?.resource;
@@ -139,44 +164,57 @@ export class PermissionsService {
     } catch (cause) {
       return { status: 'error', reason: 'invalid-rule', cause };
     }
-    const pending = this.session.ensure();
+    const pending = this.ɵload(abort);
     const generation = this.session.lifetime;
-    if (pending) {
-      const signal = abort ? AbortSignal.any([abort, this.lifetime.signal]) : this.lifetime.signal;
-      const error = await waitForLoad(pending, signal);
-      if (error) return error;
-    }
+    const error = pending && await pending;
+    if (error) return error;
     if (generation.aborted || this.lifetime.signal.aborted || abort?.aborted) return cancelled;
     const plan = this.prepare(validated, resource, trace);
     return typeof plan === 'function' ? plan(abort) : plan;
   }
 
   private prepare(rule: Rule, resource?: Resource, trace?: Trace): Decision | Run<Decision> {
-    const steps = evaluate(rule, {
+    const context = {
       grants: this.grants.value(), inherited: this.roles.inherited(),
       roles: this.roles.effective(), definitions: this.definitions(), wildcards: this.wildcards,
-    }, trace);
-    const first = steps.next();
-    if (first.done) return first.value;
+    };
+    const probe = evaluate(rule, context, trace).next();
+    if (probe.done) return probe.value;
 
     const access = this.access();
     const lifetimes = [
       this.lifetime.signal, this.session.lifetime, this.grants.lifetime, this.roles.lifetime,
     ];
-    return async (abort, watch) => {
+    return (abort, watch) => {
       const signal = AbortSignal.any(abort ? [...lifetimes, abort] : lifetimes);
+      const steps = evaluate(rule, context, trace);
+      const validate = ({ name, validator }: Validation) => resolveOnce(
+        s => runInInjectionContext(this.injector, () => validator({ name, access, signal: s, resource })),
+        signal, this.session.timeoutMs,
+      );
+      const advance = (value: boolean) => {
+        signal.throwIfAborted();
+        if (typeof value !== 'boolean') throw new TypeError('Expected a boolean validator result');
+        return steps.next(value);
+      };
+      const finish = async (pending: Promise<boolean>): Promise<Decision> => {
+        try {
+          let step = advance(await pending);
+          while (!step.done) {
+            const request = step.value;
+            step = advance(await (watch ? watch(() => validate(request)) : validate(request)));
+          }
+          return step.value;
+        } catch (error) {
+          return failure('validation', error, signal);
+        }
+      };
       try {
-        let step: ReturnType<typeof steps.next> = first;
+        let step = steps.next();
         while (!step.done) {
-          const { name, validator } = step.value;
-          const validate = () => resolveOnce(
-            s => runInInjectionContext(this.injector, () => validator({ name, access, signal: s, resource })),
-            signal, this.session.timeoutMs,
-          );
-          const value = await (watch ? watch(validate) : validate());
-          signal.throwIfAborted();
-          if (typeof value !== 'boolean') throw new TypeError('Expected a boolean validator result');
-          step = steps.next(value);
+          const value = validate(step.value);
+          if (isPromise(value)) return finish(value);
+          step = advance(value);
         }
         return step.value;
       } catch (error) {
@@ -189,14 +227,17 @@ export class PermissionsService {
     const injector = options?.injector ?? inject(Injector);
     const tasks = injector.get(PendingTasks);
     const revision = signal(0);
+    // Copy once per rule. Later grant changes reuse it, so equal denials share its nodes.
+    const validated = computed(() => copyRule(isSignal(rule) ? rule() : rule));
     const plan = computed<Decision | Run>(() => {
       revision();
       try {
-        const input = isSignal(rule) ? rule() : rule;
-        const validated = copyRule(input);
+        const input = validated();
         const resource = options?.resource;
-        if (this.status() === 'ready') return this.prepare(validated, isSignal(resource) ? resource() : resource);
-        return async () => (await this.session.ensure()) ?? loading;
+        const status = this.status();
+        if (status === 'ready') return this.prepare(input, isSignal(resource) ? resource() : resource);
+        if (status === 'error' && this.session.failure) return this.session.failure;
+        return () => untracked(async () => (await this.session.ensure()) ?? loading);
       } catch (cause) {
         return { status: 'error', reason: 'invalid-rule', cause } as const;
       }
@@ -210,9 +251,14 @@ export class PermissionsService {
       }
       const controller = new AbortController();
       const watchers: EffectRef[] = [];
-      const done = tasks.add();
-      // Each step may start after an await. Keep its synchronous Signal reads tracked
-      // until the whole plan is replaced, including after a successful decision.
+      let done: (() => void) | undefined;
+      onCleanup(() => {
+        controller.abort();
+        for (const watcher of watchers) watcher.destroy();
+        done?.();
+      });
+      // Validators that start after an await run outside this effect. Keep their synchronous
+      // Signal reads tracked until the whole plan is replaced, even after a decision.
       const watch: Watch = validate => new Promise((resolve, reject) => {
         const cancel = () => reject(controller.signal.reason);
         if (controller.signal.aborted) return cancel();
@@ -225,29 +271,28 @@ export class PermissionsService {
           }
           started = true;
           controller.signal.removeEventListener('abort', cancel);
-          resolve(validate());
+          try { resolve(validate()); } catch (cause) { reject(cause); }
         }, { injector, manualCleanup: true }));
       });
-      onCleanup(() => {
-        controller.abort();
-        for (const watcher of watchers) watcher.destroy();
-        done();
-      });
-      untracked(() => run(controller.signal, watch)).then(
-        decision => {
-          if (!controller.signal.aborted) result.set({ run, decision });
-        },
-        cause => {
-          if (!controller.signal.aborted) result.set({ run, decision: { status: 'error', reason: 'validation', cause } });
-        },
-      ).finally(done);
+      // This effect tracks every validator up to the first asynchronous one. If all of them
+      // answer at once, the decision settles in this flush and views skip the loading state.
+      const outcome = run(controller.signal, watch);
+      if (!isPromise(outcome)) {
+        result.set({ run, decision: outcome });
+        return;
+      }
+      result.set(undefined);
+      done = tasks.add();
+      void outcome.then(decision => {
+        if (!controller.signal.aborted) result.set({ run, decision });
+      }).finally(done);
     }, { injector });
     return computed(() => {
       const current = plan();
       if (typeof current !== 'function') return current;
       const last = result();
       return last?.run === current ? last.decision : loading;
-    });
+    }, { equal: sameDecision });
   }
 
   can(rule: Rule | Signal<Rule>, options?: ReactiveOptions): Signal<boolean> {

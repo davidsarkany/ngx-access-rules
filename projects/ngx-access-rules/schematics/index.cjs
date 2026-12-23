@@ -1,3 +1,4 @@
+const { posix: { join } } = require('node:path');
 const ts = require('typescript');
 const { HtmlParser } = require('@angular/compiler');
 
@@ -189,10 +190,12 @@ function convert(file, text, options) {
   return { output: issues.length ? text : output, issues };
 }
 
+const skipped = /^(\..+|node_modules|dist|coverage|out-tsc)$/;
+
 function run(files, read, write, options, log) {
   let scanned = 0, changed = 0, reviews = 0;
   for (const path of files) {
-    if (!/\.(ts|html)$/.test(path) || /(^|[/\\])(\.[^/\\]+|node_modules|dist|coverage|out-tsc)[/\\]/.test(path)) continue;
+    if (!/\.(ts|html)$/.test(path) || path.split(/[/\\]/).slice(0, -1).some(name => skipped.test(name))) continue;
     const text = read(path);
     scanned++;
     if (!/ngx-permissions['"]|ngxPermissions|NgxPermissions|NgxRolesService/.test(text)) continue;
@@ -212,7 +215,12 @@ function run(files, read, write, options, log) {
 exports.run = run;
 exports.migrate = options => (tree, context) => {
   const files = [];
-  tree.visit(path => files.push(path));
+  // Prune before descending. tree.visit() would walk node_modules and follow its cyclic pnpm links.
+  function walk(dir) {
+    for (const name of dir.subfiles) files.push(join(dir.path, name));
+    for (const name of dir.subdirs) if (!skipped.test(name)) walk(dir.dir(name));
+  }
+  walk(tree.root);
   run(files, path => tree.readText(path), (path, text) => tree.overwrite(path, text), options, msg => context.logger.info(msg));
   return tree;
 };

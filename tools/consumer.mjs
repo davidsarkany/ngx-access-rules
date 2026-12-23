@@ -38,8 +38,12 @@ try {
     writeFileSync(join(cwd, `src/${file}.ts`), migration.find(code => code.includes(fragment)));
   }
   writeFileSync(join(cwd, 'src/readme.ts'), snippets('README.md')[0]);
-  snippets('API.md').filter(code => code.includes('export const')).forEach((code, index) =>
-    writeFileSync(join(cwd, `src/api-${index}.ts`), code));
+  // Exported guide snippets are complete modules. Fragments and the migration steps above are not.
+  const guides = JSON.parse(readFileSync(join(installed, 'api-manifest.json'), 'utf8')).documentation;
+  for (const guide of guides.filter(name => name !== 'MIGRATION.md')) {
+    snippets(guide).filter(code => /^export /m.test(code)).forEach((code, index) =>
+      writeFileSync(join(cwd, `src/guide-${guide.slice(0, -3)}-${index}.ts`), code));
+  }
   run('node_modules/typescript/bin/tsc', '--ignoreConfig', '--noEmit', '--strict', '--module', 'preserve', '--target', 'es2022', 'schema.ts');
   run('node_modules/@angular/compiler-cli/bundles/src/bin/ngc.js', '-p', 'tsconfig.json');
   run('node_modules/@angular/cli/bin/ng.js', 'build');

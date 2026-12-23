@@ -1,19 +1,26 @@
 import {
-  AfterViewChecked, booleanAttribute, DestroyRef, Directive, effect, ElementRef, inject, input, output,
-  Renderer2, TemplateRef, untracked, ViewContainerRef,
+  AfterViewChecked, booleanAttribute, computed, DestroyRef, Directive, effect, ElementRef, inject, input, output,
+  Renderer2, Signal, signal, TemplateRef, untracked, ViewContainerRef,
 } from '@angular/core';
+import { ɵreportError } from './diagnostics';
 import { PermissionsService } from './permissions.service';
 import { PermissionViewService } from './providers';
-import type { Allowed, Denial, Resource, Rule, ViewStrategy } from './types';
+import type { AccessError, Allowed, DecisionState, Denial, FailureContext, Resource, Rule, ViewStrategy } from './types';
+
+/** Backed by a Signal, so a reused view shows the current failure without being recreated. */
+class DecisionContext {
+  readonly decision = signal<DecisionState | undefined>(undefined);
+  get $implicit() { return this.decision(); }
+}
 
 @Directive({ selector: '[ngxCan]' })
 export class NgxCanDirective {
   readonly ngxCan = input.required<Rule>();
   readonly ngxCanResource = input<Resource>();
-  readonly ngxCanThen = input<TemplateRef<unknown>>();
-  readonly ngxCanElse = input<TemplateRef<unknown>>();
-  readonly ngxCanLoading = input<TemplateRef<unknown>>();
-  readonly ngxCanError = input<TemplateRef<unknown>>();
+  readonly ngxCanThen = input<TemplateRef<unknown> | null>();
+  readonly ngxCanElse = input<TemplateRef<FailureContext<Denial>> | null>();
+  readonly ngxCanLoading = input<TemplateRef<unknown> | null>();
+  readonly ngxCanError = input<TemplateRef<FailureContext<AccessError>> | null>();
   readonly ngxCanOnAllow = input<ViewStrategy>();
   readonly ngxCanOnDeny = input<ViewStrategy>();
   readonly ngxAllowed = output<Allowed>();
@@ -24,19 +31,22 @@ export class NgxCanDirective {
   private readonly config = inject(PermissionViewService).config;
   private readonly state = inject(PermissionsService).decision(this.ngxCan, { resource: this.ngxCanResource });
   private previous?: 'allowed' | 'denied';
-  private rendered?: TemplateRef<unknown>;
+  private rendered?: TemplateRef<unknown> | null;
+  private readonly context = new DecisionContext();
 
-  private render(template?: TemplateRef<unknown>): void {
+  private render(template?: TemplateRef<unknown> | null): void {
     if (template && template === this.rendered) return;
     this.container.clear();
     this.rendered = template;
-    if (template) this.container.createEmbeddedView(template);
+    if (template) this.container.createEmbeddedView(template, this.context);
   }
 
   constructor() {
     effect(onCleanup => {
       const decision = this.state();
       const status = decision.status;
+      this.context.decision.set(decision);
+      ɵreportError(decision, 'ngxCan');
       if (status === 'loading' || status === 'error') {
         const fallback = status === 'loading' ? this.ngxCanLoading() : this.ngxCanError();
         untracked(() => this.render(fallback));
@@ -69,6 +79,12 @@ export class NgxCanDirective {
       });
     });
   }
+}
+
+function reportedCan(consumer: string, rule: Signal<Rule>, resource: Signal<Resource | undefined>): Signal<boolean> {
+  const state = inject(PermissionsService).decision(rule, { resource });
+  effect(() => ɵreportError(state(), consumer));
+  return computed(() => state().status === 'allowed');
 }
 
 // Attribute bindings bypass directive inputs. Release only attributes we still own,
@@ -106,7 +122,7 @@ export class NgxDisableUnlessDirective implements AfterViewChecked {
   readonly ngxDisableUnless = input.required<Rule>();
   readonly disabled = input(false, { transform: booleanAttribute });
   readonly ngxDisableUnlessResource = input<Resource>();
-  protected readonly allowed = inject(PermissionsService).can(this.ngxDisableUnless, { resource: this.ngxDisableUnlessResource });
+  protected readonly allowed = reportedCan('ngxDisableUnless', this.ngxDisableUnless, this.ngxDisableUnlessResource);
   private readonly sync = nativeRestriction('disabled', () => this.disabled() || !this.allowed());
   ngAfterViewChecked(): void { this.sync(); }
 }
@@ -117,7 +133,7 @@ export class NgxReadonlyUnlessDirective implements AfterViewChecked {
   readonly readonly = input(false, { transform: booleanAttribute });
   readonly readOnly = input(false, { transform: booleanAttribute });
   readonly ngxReadonlyUnlessResource = input<Resource>();
-  protected readonly allowed = inject(PermissionsService).can(this.ngxReadonlyUnless, { resource: this.ngxReadonlyUnlessResource });
+  protected readonly allowed = reportedCan('ngxReadonlyUnless', this.ngxReadonlyUnless, this.ngxReadonlyUnlessResource);
   private readonly sync = nativeRestriction('readonly', () => this.readonly() || this.readOnly() || !this.allowed());
   ngAfterViewChecked(): void { this.sync(); }
 }

@@ -16,7 +16,7 @@ for (const [name, [path]] of Object.entries(paths)) {
   entryPoints[name] = symbols.filter(s => !s.name.startsWith('ɵ')).map(symbol => {
     const decl = (symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol).declarations[0];
     const members = ts.isClassDeclaration(decl) ? decl.members
-      .filter(m => m.name && !(ts.getCombinedModifierFlags(m) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)))
+      .filter(m => m.name && !m.name.getText().startsWith('ɵ') && !(ts.getCombinedModifierFlags(m) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)))
       .map(m => ({ name: m.name.getText(), type: checker.typeToString(checker.getTypeAtLocation(m), decl, ts.TypeFormatFlags.NoTruncation) })) : undefined;
     return { name: symbol.name, kind: ts.SyntaxKind[decl.kind], members };
   });
