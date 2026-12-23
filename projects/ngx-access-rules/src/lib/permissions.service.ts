@@ -138,7 +138,17 @@ export class PermissionsService {
     return { ...result, children: trace.children };
   }
 
-  /** Internal, shared with the router entry point: starts or joins the load a check has to wait for. */
+  // The ɵ members are internal and serve the router entry point.
+  get ɵdestroyed(): boolean { return this.lifetime.signal.aborted; }
+
+  /** Captures the session and its access. Every change of grants, roles or definitions replaces the snapshot. */
+  ɵcapture(): () => boolean {
+    const generation = this.session.lifetime;
+    const access = this.access();
+    return () => !generation.aborted && this.access() === access;
+  }
+
+  /** Starts or joins the load a check has to wait for. */
   ɵload(abort?: AbortSignal): Promise<AccessError | undefined> | undefined {
     const pending = this.session.ensure();
     return pending && waitForLoad(pending, abort ? AbortSignal.any([abort, this.lifetime.signal]) : this.lifetime.signal);

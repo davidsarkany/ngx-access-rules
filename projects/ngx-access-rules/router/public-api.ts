@@ -1,4 +1,4 @@
-import { inject, Injector, runInInjectionContext } from '@angular/core';
+import { DestroyRef, inject, Injector, runInInjectionContext } from '@angular/core';
 import { Router } from '@angular/router';
 import { defer, finalize, from, map, Observable, of, switchMap, tap } from 'rxjs';
 import { PermissionsService, ɵreportError } from 'ngx-access-rules';
@@ -6,7 +6,7 @@ import type {
   ActivatedRouteSnapshot, CanActivateChildFn, CanActivateFn, CanMatchFn,
   RedirectCommand, Route, RouterStateSnapshot, UrlSegment, UrlTree,
 } from '@angular/router';
-import type { AccessError, AccessSnapshot, Decision, Denial, Resource, Rule } from 'ngx-access-rules';
+import type { AccessError, Decision, Denial, Resource, Rule } from 'ngx-access-rules';
 
 export interface ActivationContext {
   readonly route: ActivatedRouteSnapshot;
@@ -23,7 +23,7 @@ export interface GuardOptions<C> {
   readonly redirectTo?: RedirectTarget | ((failure: Denial | AccessError, context: C) => RedirectTarget | false);
 }
 
-/** Bounds validators that change access themselves, and checks against a destroyed scope. */
+/** Bounds validators and factories that change access themselves. */
 const MAX_RECHECKS = 10;
 const cancelled = { status: 'error', reason: 'cancelled' } as const;
 
@@ -31,18 +31,24 @@ function guard<C>(rule: GuardRule<C>, options: GuardOptions<C> | undefined, cont
   const injector = inject(Injector);
   const service = inject(PermissionsService);
   const router = inject(Router);
+  const scope = inject(DestroyRef);
+  const destroyed = () => scope.destroyed || service.ɵdestroyed;
   const decide = (rechecks: number): Observable<Decision> => defer(() => {
     const controller = new AbortController();
     const { signal } = controller;
     let settled = false;
-    let access: AccessSnapshot | undefined;
+    let current: () => boolean;
     const attempt = async (): Promise<Decision> => {
       // Factories may read the session, so they wait for its data like the check does.
       const pending = service.ɵload(signal);
-      const error = pending && await pending;
-      if (error) return error;
-      if (signal.aborted) return cancelled;
-      access = service.access();
+      current = service.ɵcapture();
+      if (pending) {
+        const error = await pending;
+        if (error) return error;
+        // Another reload can start, or the scope can end, before this continuation runs.
+        if (signal.aborted || destroyed() || service.status() !== 'ready') return cancelled;
+        current = service.ɵcapture();
+      }
       let resolved: Rule;
       let resource: Resource | undefined;
       try {
@@ -53,18 +59,20 @@ function guard<C>(rule: GuardRule<C>, options: GuardOptions<C> | undefined, cont
       }
       return service.check(resolved, { signal, resource });
     };
-    // Every change of grants, roles or definitions produces a new snapshot object.
-    const superseded = (decision: Decision) => decision.status === 'error' && decision.reason === 'cancelled'
-      || access !== undefined && (service.status() !== 'ready' || service.access() !== access);
+    const superseded = (decision: Decision) =>
+      decision.status === 'error' && decision.reason === 'cancelled' || !current();
     return from(attempt()).pipe(
       tap(() => { settled = true; }),
       finalize(() => { if (!settled) controller.abort(); }),
       // Compare on delivery: access may change after the check, before the router sees its result.
       // Only a newer navigation ends the guard, by unsubscribing. Never accept an outdated result.
-      switchMap(decision => !superseded(decision) ? of(decision) : rechecks ? decide(rechecks - 1) : of(cancelled)),
+      switchMap(decision => !superseded(decision) ? of(decision)
+        : rechecks && !destroyed() ? decide(rechecks - 1) : of(cancelled)),
     );
   });
   return decide(MAX_RECHECKS).pipe(map(decision => {
+    // A redirect callback could no longer inject anything.
+    if (destroyed()) return false;
     if (decision.status === 'allowed') return true;
     ɵreportError(decision, 'A route guard');
     const redirect = options?.redirectTo;

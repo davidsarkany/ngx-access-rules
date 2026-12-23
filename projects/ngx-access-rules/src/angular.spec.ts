@@ -1,8 +1,10 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import {
+  Component, createEnvironmentInjector, EnvironmentInjector, inject, runInInjectionContext, signal,
+} from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, RedirectCommand, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { Subject } from 'rxjs';
+import { firstValueFrom, Subject, type Observable } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   NgxCanDirective, NgxDisableUnlessDirective, NgxReadonlyUnlessDirective,
@@ -243,6 +245,58 @@ describe('Angular integration', () => {
         response.next({ permissions: ['edit'], roles: [] });
         await pending;
         expect(await navigation).toBe('/denied');
+      }
+    });
+
+    it('checks again when a login replaces a failed load, but reports a current failure at once', async () => {
+      const loader = vi.fn(async (): Promise<AccessSnapshot> => { throw new Error('offline'); });
+      const { service, open } = navigate('edit', { loader });
+      expect(await open()).toBe('/unavailable');
+      expect(service.status()).toBe('error');
+      expect(loader).toHaveBeenCalledOnce();
+      await TestBed.inject(Router).navigateByUrl('/denied');
+      const guard = runInInjectionContext(TestBed.inject(EnvironmentInjector),
+        () => canActivateWith('edit')(null!, null!)) as Observable<unknown>;
+      const answer = firstValueFrom(guard);
+      service.setAccess({ permissions: ['edit'], roles: [] });
+      expect(await answer).toBe(true);
+    });
+
+    it('does not run factories while another reload is pending', async () => {
+      const responses: Subject<AccessSnapshot>[] = [];
+      const seen: string[] = [];
+      const { service, open } = navigate(() => {
+        seen.push(inject(PermissionsService).status());
+        return byRole();
+      }, { loader: () => (responses.push(new Subject()), responses.at(-1)!) });
+      const second = service.reload().then(() => service.reload());
+      const navigation = open();
+      await vi.waitFor(() => expect(responses).toHaveLength(1));
+      responses[0].next({ permissions: ['edit'], roles: ['ADMIN'] });
+      await vi.waitFor(() => expect(responses).toHaveLength(2));
+      responses[1].next({ permissions: ['edit'], roles: [] });
+      await second;
+      expect(await navigation).toBe('/denied');
+      expect(new Set(seen)).toEqual(new Set(['ready']));
+    });
+
+    it('treats a destroyed scope as a final cancellation without calling user code', async () => {
+      TestBed.configureTestingModule({ providers: [providePermissions(), provideRouter([])] });
+      for (const pending of [false, true]) {
+        const scope = createEnvironmentInjector(
+          [providePermissionScope({ permissions: 'isolated' })], TestBed.inject(EnvironmentInjector));
+        const validation = new Subject<boolean>();
+        const factory = vi.fn((): Rule => 'edit');
+        const redirectTo = vi.fn(() => '/denied');
+        scope.get(PermissionsService).grant('edit', pending ? () => validation : undefined);
+        const guard = runInInjectionContext(scope,
+          () => canActivateWith(factory, { redirectTo })(null!, null!)) as Observable<unknown>;
+        const answer = firstValueFrom(guard);
+        if (pending) await vi.waitFor(() => expect(validation.observed).toBe(true));
+        scope.destroy();
+        expect(await answer).toBe(false);
+        expect(factory).toHaveBeenCalledOnce();
+        expect(redirectTo).not.toHaveBeenCalled();
       }
     });
 
