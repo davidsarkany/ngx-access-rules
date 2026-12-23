@@ -13,4 +13,4 @@ export const openChild = canActivateChildWith(({ route }) =>
 export const matchReport = canMatchWith(reportRule, { redirectTo: '/forbidden' });
 ```
 
-Place `openReport` in `canActivate`, `openChild` in the parent's `canActivateChild` or `matchReport` in `canMatch`. Use a redirect when a failed match must not fall through. Check direct URLs as well as in-app navigation. A guard repeats its check if access changes while it is pending. Guard decisions occur at navigation time; keep displayed actions reactive after access changes.
+Place `openReport` in `canActivate`, `openChild` in the parent's `canActivateChild` or `matchReport` in `canMatch`. Use a redirect when a failed match must not fall through. Check direct URLs as well as in-app navigation. A guard repeats its check if access changes while it is pending. After a logout that check sees an empty session, so do not protect private routes with exclusions alone. Guard decisions occur at navigation time; keep displayed actions reactive after access changes.

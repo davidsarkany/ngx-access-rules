@@ -9,6 +9,7 @@ The source files below are compiled in the isolated consumer check. They accept 
 | Keycloak | [Client roles](./examples/keycloak/roles.ts) | After login or token refresh |
 | Lazy loading | [Feature scope](./examples/lazy-loading/routes.ts) | Route configuration |
 | Async loader | [Fetch a snapshot](./examples/async-loader/provider.ts) | Root providers |
+| Background refresh | [Latest snapshot wins](./examples/background-refresh/refresh.ts) | Token refresh or polling without hiding views |
 | Multi-tenant ownership | [Resource policy](./examples/multi-tenant/policy.ts) | Session and resource checks |
 | Server rendering | [Per-request providers](./examples/ssr/providers.ts) | Application bootstrap on each request |
 | Testing | [Evaluate real grants](./examples/testing/providers.ts) | TestBed providers |

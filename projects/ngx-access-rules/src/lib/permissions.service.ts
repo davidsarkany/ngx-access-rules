@@ -7,7 +7,7 @@ import { failure, isPromise, resolveOnce, waitForLoad } from './async-value';
 import { candidates, copyRule, mergeDefinitions, nameOf, namesOf } from './rules';
 import { assignments, CONFIG, Grants, Roles, Session } from './store';
 import type {
-  AccessSnapshot, Decision, DecisionState, PermissionName, RoleDefinitions, RoleName, Rule, Validator,
+  AccessError, AccessSnapshot, Decision, DecisionState, PermissionName, RoleDefinitions, RoleName, Rule, Validator,
   CheckOptions, Explanation, GrantSource, ReactiveOptions, Resource,
 } from './types';
 
@@ -138,6 +138,12 @@ export class PermissionsService {
     return { ...result, children: trace.children };
   }
 
+  /** Internal, shared with the router entry point: starts or joins the load a check has to wait for. */
+  ɵload(abort?: AbortSignal): Promise<AccessError | undefined> | undefined {
+    const pending = this.session.ensure();
+    return pending && waitForLoad(pending, abort ? AbortSignal.any([abort, this.lifetime.signal]) : this.lifetime.signal);
+  }
+
   private async runCheck(rule: Rule, options?: CheckOptions, trace?: Trace): Promise<Decision> {
     const abort = options?.signal;
     const resource = options?.resource;
@@ -148,13 +154,10 @@ export class PermissionsService {
     } catch (cause) {
       return { status: 'error', reason: 'invalid-rule', cause };
     }
-    const pending = this.session.ensure();
+    const pending = this.ɵload(abort);
     const generation = this.session.lifetime;
-    if (pending) {
-      const signal = abort ? AbortSignal.any([abort, this.lifetime.signal]) : this.lifetime.signal;
-      const error = await waitForLoad(pending, signal);
-      if (error) return error;
-    }
+    const error = pending && await pending;
+    if (error) return error;
     if (generation.aborted || this.lifetime.signal.aborted || abort?.aborted) return cancelled;
     const plan = this.prepare(validated, resource, trace);
     return typeof plan === 'function' ? plan(abort) : plan;

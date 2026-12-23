@@ -6,10 +6,12 @@ import { Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   NgxCanDirective, NgxDisableUnlessDirective, NgxReadonlyUnlessDirective,
-  PermissionsService, PermissionViewService, providePermissions, providePermissionScope, type AccessSnapshot, type Rule,
+  PermissionsService, PermissionViewService, providePermissions, providePermissionScope,
+  type AccessSnapshot, type PermissionsConfig, type Rule,
 } from 'ngx-access-rules';
-import { canActivateChildWith, canActivateWith, canMatchWith } from 'ngx-access-rules/router';
+import { canActivateChildWith, canActivateWith, canMatchWith, type ActivationContext, type GuardRule } from 'ngx-access-rules/router';
 import { providePermissionsTesting } from 'ngx-access-rules/testing';
+import { backgroundRefresh } from '../../../docs/examples/background-refresh/refresh';
 
 const rule: Rule = { all: [{ none: ['blocked'] }, { any: [{ role: 'ADMIN' }, 'delete'] }] };
 
@@ -181,6 +183,116 @@ describe('Angular integration', () => {
     service.reset();
     await interrupted;
     expect(router.url).toBe('/denied');
+  });
+
+  describe('guard freshness', () => {
+    function navigate(rule: GuardRule<ActivationContext>, config?: PermissionsConfig) {
+      TestBed.configureTestingModule({ providers: [
+        providePermissions(config),
+        provideRouter([
+          { path: 'edit', component: View, canActivate: [canActivateWith(rule, {
+            redirectTo: failure => failure.status === 'error' ? '/unavailable' : '/denied',
+          })] },
+          { path: 'denied', component: Fallback },
+          { path: 'unavailable', component: Fallback },
+        ]),
+      ] });
+      const router = TestBed.inject(Router);
+      return { service: TestBed.inject(PermissionsService), open: async () => (await router.navigateByUrl('/edit'), router.url) };
+    }
+    // Administrators need one permission, everybody else needs two.
+    const byRole = (): Rule => inject(PermissionsService).access().roles.includes('ADMIN')
+      ? 'edit' : { all: ['edit', 'reviewed'] };
+
+    it('rejects an allowed result when logout precedes its delivery', async () => {
+      for (const validate of [() => true, undefined]) {
+        TestBed.resetTestingModule();
+        let logout = true;
+        const { service, open } = navigate(() => {
+          if (logout) queueMicrotask(() => service.reset());
+          logout = false;
+          return 'edit';
+        });
+        service.grant('edit', validate);
+        expect(await open()).toBe('/denied');
+      }
+    });
+
+    it('never accepts a stale result after the last recheck', async () => {
+      const { service, open } = navigate(() => {
+        queueMicrotask(() => service.grant('unrelated'));
+        return 'edit';
+      });
+      service.grant('edit');
+      expect(await open()).toBe('/unavailable');
+    });
+
+    it('chooses the rule for the new account when a reload interrupts or precedes the check', async () => {
+      for (const interrupt of [true, false]) {
+        TestBed.resetTestingModule();
+        const response = new Subject<AccessSnapshot>();
+        const validation = new Subject<boolean>();
+        const { service, open } = navigate(byRole, { loader: () => response });
+        service.setAccess({ permissions: ['edit'], roles: ['ADMIN'] });
+        if (interrupt) service.grant('edit', () => validation);
+        const reload = interrupt ? undefined : service.reload();
+        const navigation = open();
+        if (interrupt) await vi.waitFor(() => expect(validation.observed).toBe(true));
+        const pending = reload ?? service.reload();
+        await vi.waitFor(() => expect(response.observed).toBe(true));
+        response.next({ permissions: ['edit'], roles: [] });
+        await pending;
+        expect(await navigation).toBe('/denied');
+      }
+    });
+
+    it('runs factories and validators once, after the first load', async () => {
+      const loader = vi.fn(async () => ({ permissions: ['edit'], roles: ['ADMIN'] }));
+      const validate = vi.fn(async () => true);
+      const factory = vi.fn((): Rule => ({ all: [byRole(), { role: 'ACTIVE' }] }));
+      const { open } = navigate(factory, { loader, roles: { ACTIVE: { kind: 'derived', when: validate } } });
+      expect(await open()).toBe('/edit');
+      for (const callback of [loader, factory, validate]) expect(callback).toHaveBeenCalledOnce();
+    });
+
+    it('checks an exclusion-only rule against the empty session after logout', async () => {
+      const validation = new Subject<boolean>();
+      const { service, open } = navigate({ none: ['blocked'] });
+      service.grant('blocked', () => validation);
+      const navigation = open();
+      await vi.waitFor(() => expect(validation.observed).toBe(true));
+      service.reset();
+      expect(await navigation).toBe('/edit');
+    });
+  });
+
+  it('reports a failed shared load once for all affected views', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    TestBed.configureTestingModule({ providers: [providePermissions({ loader: () => { throw new Error('offline'); } })] });
+    const fixture = TestBed.createComponent(View);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent.trim()).toBe('error');
+    expect(report).toHaveBeenCalledOnce();
+    report.mockRestore();
+  });
+
+  it('commits only the latest background refresh from the documented example', async () => {
+    const service = TestBed.configureTestingModule({ providers: [providePermissions()] }).inject(PermissionsService);
+    const responses: ((snapshot: AccessSnapshot) => void)[] = [];
+    const session = backgroundRefresh(service, () => new Promise(resolve => responses.push(resolve)));
+    const first = session.refresh();
+    const second = session.refresh();
+    responses[1]({ permissions: [], roles: ['CURRENT'] });
+    await second;
+    responses[0]({ permissions: ['revoked'], roles: [] });
+    await first;
+    expect(service.access()).toEqual({ permissions: [], roles: ['CURRENT'] });
+    const late = session.refresh();
+    session.cancel();
+    service.reset();
+    responses[2]({ permissions: ['revoked'], roles: [] });
+    await late;
+    expect(service.access()).toEqual({ permissions: [], roles: [] });
   });
 
   it('stops rechecking a guard whose validator always changes access', async () => {

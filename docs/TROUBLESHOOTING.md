@@ -5,6 +5,7 @@
 | An action is unexpectedly denied | Inspect `await access.explain(rule)` and verify the first decisive branch. Check namespace and exact case. |
 | Content stays hidden without a denial | Look for `[ngx-access-rules]` in the development console, or render `failure.cause` in an `error` template. |
 | A form resets when its resource changes | The validator is asynchronous. Return a boolean synchronously where possible. |
+| The page freezes when a check starts | A validator changes access or writes a Signal it reads. Move the write out of the validator. |
 | A role grant survives a direct revoke | Inspect `access.sourcesOf(name)` for inherited or wildcard grants. |
 | A view does not change | Read the returned Signal with `()`; create it once. Pass a Signal or a new immutable resource on updates. |
 | A deep link fails on refresh | Provide a loader that waits for the authenticated session. Avoid racing a component's `ngOnInit`. |

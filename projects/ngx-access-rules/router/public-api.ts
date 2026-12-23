@@ -6,7 +6,7 @@ import type {
   ActivatedRouteSnapshot, CanActivateChildFn, CanActivateFn, CanMatchFn,
   RedirectCommand, Route, RouterStateSnapshot, UrlSegment, UrlTree,
 } from '@angular/router';
-import type { AccessError, Decision, Denial, Resource, Rule } from 'ngx-access-rules';
+import type { AccessError, AccessSnapshot, Decision, Denial, Resource, Rule } from 'ngx-access-rules';
 
 export interface ActivationContext {
   readonly route: ActivatedRouteSnapshot;
@@ -25,32 +25,45 @@ export interface GuardOptions<C> {
 
 /** Bounds validators that change access themselves, and checks against a destroyed scope. */
 const MAX_RECHECKS = 10;
+const cancelled = { status: 'error', reason: 'cancelled' } as const;
 
 function guard<C>(rule: GuardRule<C>, options: GuardOptions<C> | undefined, context: C) {
   const injector = inject(Injector);
   const service = inject(PermissionsService);
   const router = inject(Router);
-  const decide = (rechecks: number): Observable<Decision> => defer((): Observable<Decision> => {
-    let resolved: Rule;
-    let resource: Resource | undefined;
-    try {
-      resolved = typeof rule === 'function' ? runInInjectionContext(injector, () => rule(context)) : rule;
-      resource = runInInjectionContext(injector, () => options?.resource?.(context));
-    } catch (cause) {
-      return of({ status: 'error', reason: 'invalid-rule', cause } as const);
-    }
+  const decide = (rechecks: number): Observable<Decision> => defer(() => {
     const controller = new AbortController();
+    const { signal } = controller;
     let settled = false;
-    return from(service.check(resolved, { signal: controller.signal, resource })).pipe(
+    let access: AccessSnapshot | undefined;
+    const attempt = async (): Promise<Decision> => {
+      // Factories may read the session, so they wait for its data like the check does.
+      const pending = service.ɵload(signal);
+      const error = pending && await pending;
+      if (error) return error;
+      if (signal.aborted) return cancelled;
+      access = service.access();
+      let resolved: Rule;
+      let resource: Resource | undefined;
+      try {
+        resolved = typeof rule === 'function' ? runInInjectionContext(injector, () => rule(context)) : rule;
+        resource = runInInjectionContext(injector, () => options?.resource?.(context));
+      } catch (cause) {
+        return { status: 'error', reason: 'invalid-rule', cause };
+      }
+      return service.check(resolved, { signal, resource });
+    };
+    // Every change of grants, roles or definitions produces a new snapshot object.
+    const superseded = (decision: Decision) => decision.status === 'error' && decision.reason === 'cancelled'
+      || access !== undefined && (service.status() !== 'ready' || service.access() !== access);
+    return from(attempt()).pipe(
       tap(() => { settled = true; }),
       finalize(() => { if (!settled) controller.abort(); }),
+      // Compare on delivery: access may change after the check, before the router sees its result.
+      // Only a newer navigation ends the guard, by unsubscribing. Never accept an outdated result.
+      switchMap(decision => !superseded(decision) ? of(decision) : rechecks ? decide(rechecks - 1) : of(cancelled)),
     );
-  }).pipe(
-    // Login, logout, a reload or another grant supersedes the check, not the navigation.
-    // Unsubscribing for a newer navigation never gets here.
-    switchMap(decision => rechecks && decision.status === 'error' && decision.reason === 'cancelled'
-      ? decide(rechecks - 1) : of(decision)),
-  );
+  });
   return decide(MAX_RECHECKS).pipe(map(decision => {
     if (decision.status === 'allowed') return true;
     ɵreportError(decision, 'A route guard');
