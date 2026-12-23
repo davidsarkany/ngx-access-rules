@@ -1,12 +1,12 @@
 import { inject, Injector, runInInjectionContext } from '@angular/core';
 import { Router } from '@angular/router';
-import { defer, finalize, from, map, of, tap } from 'rxjs';
-import { PermissionsService } from 'ngx-access-rules';
+import { defer, finalize, from, map, Observable, of, switchMap, tap } from 'rxjs';
+import { PermissionsService, ɵreportError } from 'ngx-access-rules';
 import type {
   ActivatedRouteSnapshot, CanActivateChildFn, CanActivateFn, CanMatchFn,
   RedirectCommand, Route, RouterStateSnapshot, UrlSegment, UrlTree,
 } from '@angular/router';
-import type { AccessError, Denial, Resource, Rule } from 'ngx-access-rules';
+import type { AccessError, Decision, Denial, Resource, Rule } from 'ngx-access-rules';
 
 export interface ActivationContext {
   readonly route: ActivatedRouteSnapshot;
@@ -22,11 +22,15 @@ export interface GuardOptions<C> {
   readonly resource?: (context: C) => Resource;
   readonly redirectTo?: RedirectTarget | ((failure: Denial | AccessError, context: C) => RedirectTarget | false);
 }
+
+/** Bounds validators that change access themselves, and checks against a destroyed scope. */
+const MAX_RECHECKS = 10;
+
 function guard<C>(rule: GuardRule<C>, options: GuardOptions<C> | undefined, context: C) {
   const injector = inject(Injector);
   const service = inject(PermissionsService);
   const router = inject(Router);
-  return defer(() => {
+  const decide = (rechecks: number): Observable<Decision> => defer((): Observable<Decision> => {
     let resolved: Rule;
     let resource: Resource | undefined;
     try {
@@ -41,8 +45,15 @@ function guard<C>(rule: GuardRule<C>, options: GuardOptions<C> | undefined, cont
       tap(() => { settled = true; }),
       finalize(() => { if (!settled) controller.abort(); }),
     );
-  }).pipe(map(decision => {
+  }).pipe(
+    // Login, logout, a reload or another grant supersedes the check, not the navigation.
+    // Unsubscribing for a newer navigation never gets here.
+    switchMap(decision => rechecks && decision.status === 'error' && decision.reason === 'cancelled'
+      ? decide(rechecks - 1) : of(decision)),
+  );
+  return decide(MAX_RECHECKS).pipe(map(decision => {
     if (decision.status === 'allowed') return true;
+    ɵreportError(decision, 'A route guard');
     const redirect = options?.redirectTo;
     if (redirect === undefined) return false;
     const target = typeof redirect === 'function'

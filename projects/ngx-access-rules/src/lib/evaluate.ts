@@ -9,7 +9,7 @@ interface Evaluation {
   readonly definitions: RoleDefinitions;
 }
 
-interface Validation {
+export interface Validation {
   name: string;
   validator: Validator<string>;
 }

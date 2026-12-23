@@ -42,7 +42,7 @@ Open `http://localhost:4200` after starting the development server. Select **Del
 | Angular core | `^22.0.0` | 22.3.3, zoneless |
 | Angular router | `^22.0.0`, optional | 22.3.3 |
 | RxJS | `^7.8.0` | 7.8.x |
-| TypeScript | Follow the Angular compiler matrix | 6.0.x |
+| TypeScript, Angular compiler | Angular's own range, optional, migration tools only | 6.0.x, 22.3.3 |
 | Node.js / npm | Build and migration tools only | 24.22.0 / 12.2.3 |
 | Browser | Angular 22 baseline, `AbortSignal.any` | Chromium via Playwright |
 

@@ -82,7 +82,7 @@ An assigned definition grants nothing until assigned or inherited. An undefined 
 
 Check `result.status`, never object truthiness. `denied` carries `reason: 'missing'` or `'excluded'` and the decisive `rule`. `error` carries `invalid-rule`, `load`, `validation`, `timeout` or `cancelled` and an optional cause. `explain` records the same pass, including the evaluated nested rule of a derived role. Skipped nodes have status `skipped` and are not traversed. A leaf or an error before evaluation has no children. Calling `check` and `explain` separately makes two decisions.
 
-Create reactive Signals once, in an injection context or with `{ injector }`. Both `rule` and `resource` can be Signals for reactive calls. A throwing rule Signal produces `invalid-rule`. Already loaded static decisions are synchronous. Changes invalidate previous decisions. Validators track synchronous Signal reads before the first `await`. A resource is caller-owned context, not persistent session data. Use immutable values and validate its shape.
+Create reactive Signals once, in an injection context or with `{ injector }`. Both `rule` and `resource` can be Signals for reactive calls. A throwing rule Signal produces `invalid-rule`. Already loaded static decisions are synchronous. Validators that answer immediately, with a boolean or a synchronous first emission, settle in the next effect flush, before views update: a new resource or an unrelated grant neither shows `loading` nor recreates the view. Promises and later emissions pass through `loading`. Changes invalidate previous decisions, and an equal decision keeps the same object. Validators track synchronous Signal reads before the first `await`. A resource is caller-owned context, not persistent session data. Use immutable values and validate its shape.
 
 ```ts
 // Inside a component or service with an injected PermissionsService:
@@ -96,8 +96,8 @@ const result = await this.access.check('article.edit', { resource: article });
 The loader receives an `AbortSignal` and returns `AccessSnapshot`. Validators receive `{ name, access, signal, resource }` and must return a boolean. Both accept synchronous values, Promises or Observables. The first emission wins; empty completion is an error. Callbacks start in Angular injection context; inject dependencies before awaiting.
 
 - No loader: start empty and `ready`. With a loader: `idle`, then one shared request on first check. `loading` hides previously allowed content. A successful load replaces both direct lists and validators.
-- `reload()` starts a fresh load, requires a loader and rejects on failure or cancellation. On failure `status()` is `error`; recover with `reload()` or `setAccess()`. `reset()` does not automatically reload the previous identity.
-- `timeoutMs` defaults to 10,000 per load and per asynchronous validation. It must be finite and positive. Emissions triggered by a timeout's abort event cannot override the timeout.
+- `reload()` starts a fresh load, requires a loader and rejects on failure or cancellation with an `Error` that carries `status`, `reason` and `cause`. On failure `status()` is `error`; recover with `reload()` or `setAccess()`. `reset()` does not automatically reload the previous identity.
+- `timeoutMs` defaults to 10,000 per load and per asynchronous validation. It must be finite and positive; platform timers cap it at 2,147,483,647 ms. Emissions triggered by a timeout's abort event cannot override the timeout.
 - `check(rule, { signal: controller.signal })` can be cancelled by `controller.abort()` without cancelling other callers' shared load. Superseded checks return `cancelled`; stale responses cannot overwrite a new session. Observables unsubscribe; callbacks should propagate abort signals to their own requests.
 
 ## 5. Directives and view strategies
@@ -110,6 +110,14 @@ The loader receives an `AbortSignal` and returns `AccessSnapshot`. Validators re
 ```
 
 `NgxCanDirective` supports `then`, `else`, `resource`, `loading`, `error`, `onAllow` and `onDeny`. Use `<ng-template [ngxCan]="rule" (ngxAllowed)="allowed($event)" (ngxDenied)="denied($event)">…</ng-template>` for outputs. They fire on the first allowed/denied outcome and transitions between those outcomes. Loading and errors emit neither and render only their own template, empty by default.
+
+The `else` and `error` templates receive the current `Denial` or `AccessError` as their implicit context. It updates in place while the same template stays visible:
+
+```html
+<ng-template #denied let-failure>{{ failure.reason === 'excluded' ? 'Account blocked' : 'Access denied' }}</ng-template>
+```
+
+Directives and guards hide protected content after an error. In development mode they also log the reason and cause once with `console.error`, except for cancellation. Production builds log nothing.
 
 Precedence: local strategy, explicit `then`/`else`, configured strategy, default `show`/`remove`. Register named strategies in `view.strategies`; a `ViewHandler` receives `{ decision, container, template }` and may return cleanup. `PermissionViewService.configure()` replaces the configuration. Unknown strategies hide content. Reusing the same ordinary template preserves form state across unrelated changes.
 
@@ -129,6 +137,8 @@ export const guard = canActivateWith('article.edit', {
 ```
 
 Guards await the decision and return `true` on success or `false` by default. `canMatch` returning `false` lets Angular try another route. `redirectTo` accepts a URL string, `UrlTree`, `RedirectCommand` or a callback `(failure, context)` returning a target or `false`. Read `failure.rule` after narrowing to `denied`. Return a target rather than starting a parallel navigation. Unsubscribing cancels that guard's pending check.
+
+If a login, logout, `reload()` or other grant supersedes a pending check, the guard evaluates its rule and resource factories again against the current access, up to ten times. A logout therefore ends in an ordinary denial. `check()` never retries and returns `cancelled`.
 
 ## 7. Scopes and testing
 

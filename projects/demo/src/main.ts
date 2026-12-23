@@ -20,7 +20,8 @@ const actions = [
   { label: 'Delete', key: 'file.delete', icon: 'bin' },
 ];
 
-interface TraceRow { label: string; depth: number; status: string; last: boolean }
+/** `rails` lists the ancestor depths whose connector continues past this row. */
+interface TraceRow { label: string; depth: number; status: string; last: boolean; rails: number[] }
 
 function ruleFor(key: string): Rule {
   return { all: [{ none: ['blocked'] }, { any: [{ role: 'ADMIN' }, key] }] };
@@ -102,16 +103,16 @@ class Playground {
       const rule = this.labRule();
       const controller = new AbortController();
       onCleanup(() => controller.abort());
-      const flatten = (nodes: readonly DecisionNode[], depth: number): TraceRow[] =>
-        nodes.flatMap(({ rule, status, children }, index) => [
-          {
+      const flatten = (nodes: readonly DecisionNode[], depth = 0, rails: number[] = []): TraceRow[] =>
+        nodes.flatMap(({ rule, status, children }, index) => {
+          const last = index === nodes.length - 1;
+          return [{
             label: typeof rule === 'string' ? rule : rule.role ? `role: ${rule.role}` : Object.keys(rule)[0],
-            depth, status, last: index === nodes.length - 1,
-          },
-          ...flatten(children, depth + 1),
-        ]);
+            depth, status, last, rails,
+          }, ...flatten(children, depth + 1, last ? rails : [...rails, depth])];
+        });
       void this.access.explain(rule, { signal: controller.signal }).then(result => {
-        if (!controller.signal.aborted) this.trace.set(flatten(result.children, 0));
+        if (!controller.signal.aborted) this.trace.set(flatten(result.children));
       });
     });
     this.router.events.pipe(takeUntilDestroyed()).subscribe(event => {

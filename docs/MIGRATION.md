@@ -72,7 +72,7 @@ Keep the archive available to CI if the lockfile references it. If your registry
 
 ### Optional automated first pass
 
-Run in an Angular 22 development workspace with TypeScript and `@angular/compiler` installed. Supply only names whose meaning and list semantics you verified in step 1. The converter interprets multi-name `only` as **any**, and `except` as **none**. Exclude features with different semantics from automatic conversion.
+Run in an Angular 22 development workspace. The converter uses its TypeScript and `@angular/compiler`, which are optional peers of the package. Supply only names whose meaning and list semantics you verified in step 1. The converter interprets multi-name `only` as **any**, and `except` as **none**. Exclude features with different semantics from automatic conversion.
 
 ```sh
 npx ngx-access-rules-migrate --dry-run --roles=ADMIN --permissions=user.delete,blocked
@@ -305,7 +305,7 @@ For `permissionsAuthorized` and `permissionsUnauthorized`, use the long form and
 </ng-template>
 ```
 
-Events fire on the first allow/deny result and transitions between them. Loading and errors use their own templates, hidden by default. They do not emit denial events.
+To explain a denial, add `let-failure` to the `else` template and read `failure.reason`. Events fire on the first allow/deny result and transitions between them. Loading and errors use their own templates, hidden by default. They do not emit denial events.
 
 For controls that should remain visible, import `NgxDisableUnlessDirective` or `NgxReadonlyUnlessDirective` and use `<button [ngxDisableUnless]="rule">Delete user</button>` or `<input [ngxReadonlyUnless]="'user.edit'">`. Existing disabled and readonly bindings still apply. For Angular Forms, drive form state from `can()`.
 
@@ -391,7 +391,7 @@ export const profileGuard = canActivateWith(
 );
 ```
 
-Register all destination routes. For role rules, narrow `failure.rule` to an object before reading `.role`. Use `failure.reason === 'excluded'` for exclusions. Return a URL string, `UrlTree`, `RedirectCommand` or `false` from the callback. Avoid starting a second navigation. If a newer navigation supersedes a pending check, the router cancels that check.
+Register all destination routes. For role rules, narrow `failure.rule` to an object before reading `.role`. Use `failure.reason === 'excluded'` for exclusions. Return a URL string, `UrlTree`, `RedirectCommand` or `false` from the callback. Avoid starting a second navigation. If a newer navigation supersedes a pending check, the router cancels that check. If access changes instead, the guard checks again.
 
 ## Step 9. Recreate lazy-feature isolation
 

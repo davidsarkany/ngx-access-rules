@@ -16,11 +16,17 @@
   },
   "description": "Signal-based Angular permissions, roles, view directives and router guards",
   "peerDependencies": {
+    "@angular/compiler": "^22.0.0",
     "@angular/core": "^22.0.0",
     "@angular/router": "^22.0.0",
-    "rxjs": "^7.8.0"
+    "rxjs": "^7.8.0",
+    "typescript": ">=6.0.0"
   },
-  "peerDependenciesMeta": { "@angular/router": { "optional": true } },
+  "peerDependenciesMeta": {
+    "@angular/compiler": { "optional": true },
+    "@angular/router": { "optional": true },
+    "typescript": { "optional": true }
+  },
   "dependencies": { "tslib": "^2.8.1" },
   "sideEffects": false
 }
